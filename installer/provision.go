@@ -27,6 +27,22 @@ type Phone struct {
 	Steps     []string `json:"steps"`
 	UpdatedAt int64    `json:"updated_at"`
 	Connected bool     `json:"connected"`
+	Hint      string   `json:"hint,omitempty"` // manual step that cannot be automated on this brand
+}
+
+// oemHint: brand-specific battery killers that adb cannot switch off.
+func oemHint(manufacturer string) string {
+	switch {
+	case strings.Contains(manufacturer, "samsung"):
+		return "Samsung: Настройки → Батарея → Ограничения фоновой работы → «Приложения, которые никогда не спят» → добавьте SMS Gateway Pro."
+	case strings.Contains(manufacturer, "xiaomi"), strings.Contains(manufacturer, "redmi"), strings.Contains(manufacturer, "poco"):
+		return "Xiaomi: О приложении SMS Gateway Pro → Контроль активности → «Нет ограничений»; в списке недавних приложений закрепите его замком."
+	case strings.Contains(manufacturer, "huawei"), strings.Contains(manufacturer, "honor"):
+		return "Huawei/Honor: Настройки → Батарея → Запуск приложений → SMS Gateway Pro → управлять вручную, включите все три переключателя."
+	case strings.Contains(manufacturer, "oppo"), strings.Contains(manufacturer, "realme"), strings.Contains(manufacturer, "oneplus"), strings.Contains(manufacturer, "vivo"):
+		return "Откройте сведения о приложении SMS Gateway Pro → Батарея → разрешите фоновую активность / автозапуск."
+	}
+	return ""
 }
 
 type Manager struct {
@@ -37,12 +53,16 @@ type Manager struct {
 	pp   map[string]*Phone
 	busy map[string]bool
 	Auto bool
-	Only string // optional serial filter
-	logs []string
+	// Options for dedicated gateway phones (toggles in the UI)
+	KeepScreenOn bool   // screen never turns off while charging
+	NoLockScreen bool   // remove the lock screen (only possible when no PIN/password is set)
+	Only         string // optional serial filter
+	logs         []string
 }
 
 func NewManager(adb *ADB, cfg *configHolder) *Manager {
-	return &Manager{adb: adb, cfg: cfg, apk: &apkCache{}, pp: map[string]*Phone{}, busy: map[string]bool{}, Auto: true}
+	return &Manager{adb: adb, cfg: cfg, apk: &apkCache{}, pp: map[string]*Phone{}, busy: map[string]bool{}, Auto: true,
+		KeepScreenOn: true, NoLockScreen: true}
 }
 
 func (m *Manager) logf(format string, a ...any) {
@@ -281,6 +301,48 @@ func (m *Manager) provision(serial string) error {
 	if sdk >= 28 {
 		_, _ = sh("am set-standby-bucket " + pkg + " active")
 	}
+	_, _ = sh("am set-inactive " + pkg + " false")
+	_, _ = sh("cmd appops set " + pkg + " AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore")
+	_, _ = sh("cmd appops set " + pkg + " SYSTEM_EXEMPT_FROM_HIBERNATION allow")
+	// Phone-wide: this is a dedicated gateway phone, nothing should put apps or Wi-Fi to sleep
+	for _, c := range []string{
+		"settings put global adaptive_battery_management_enabled 0",
+		"settings put global app_standby_enabled 0",
+		"settings put global low_power 0",
+		"settings put global wifi_sleep_policy 2",
+		"settings put global mobile_data_always_on 1",
+		"cmd power set-mode 0",
+	} {
+		_, _ = sh(c)
+	}
+	manufacturer := strings.ToLower(get(0))
+	if strings.Contains(manufacturer, "xiaomi") || strings.Contains(manufacturer, "redmi") || strings.Contains(manufacturer, "poco") {
+		// MIUI/HyperOS private app-ops: 10008 = autostart, 10021 = start in background
+		_, _ = sh("cmd appops set " + pkg + " 10008 allow")
+		_, _ = sh("cmd appops set " + pkg + " 10021 allow")
+	}
+
+	// 4b. Screen & lock screen
+	m.mu.Lock()
+	keepOn, noLock := m.KeepScreenOn, m.NoLockScreen
+	m.mu.Unlock()
+	if keepOn {
+		m.step(serial, "Экран не гаснет, пока телефон на зарядке")
+		_, _ = sh("settings put global stay_on_while_plugged_in 7")
+		_, _ = sh("settings put system screen_off_timeout 1800000")
+	}
+	if noLock {
+		out, _ := sh("locksettings set-disabled true")
+		if strings.Contains(strings.ToLower(out), "error") || strings.Contains(strings.ToLower(out), "exception") ||
+			strings.Contains(strings.ToLower(out), "credential") {
+			m.step(serial, "Экран блокировки не снят: на телефоне стоит PIN/пароль — уберите его вручную, если нужно")
+		} else {
+			m.step(serial, "Экран блокировки отключён")
+		}
+	}
+	if hint := oemHint(manufacturer); hint != "" {
+		m.update(serial, func(p *Phone) { p.Hint = hint })
+	}
 
 	// 5. Hand over server + code to the app
 	m.step(serial, "Передача настроек подключения")
@@ -350,7 +412,9 @@ func (m *Manager) provision(serial string) error {
 		case "pending":
 			if time.Since(started) > 15*time.Second && time.Since(lastLaunch) > 10*time.Second {
 				lastLaunch = time.Now()
-				m.update(serial, func(p *Phone) { p.Message = "Разблокируйте экран телефона — приложение ждёт запуска" })
+				m.update(serial, func(p *Phone) {
+					p.Message = "Разблокируйте экран телефона — приложение ждёт запуска"
+				})
 				_, _ = sh("input keyevent KEYCODE_WAKEUP")
 				_, _ = sh("am start -n " + pkg + "/.SetupActivity")
 			}

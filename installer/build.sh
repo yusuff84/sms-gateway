@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="${VERSION:-1.1.0}"
+VERSION="${VERSION:-1.2.0}"
 PT_URL="https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
 
 if [ ! -f adb/adb.exe ] || [ "${REFRESH_ADB:-0}" = "1" ]; then

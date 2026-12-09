@@ -21,13 +21,15 @@ import (
 //go:embed ui/*
 var uiFS embed.FS
 
-var version = "1.1.0"
+var version = "1.2.0"
 
 func main() {
 	serverFlag := flag.String("server", "", "адрес сервера, например https://sms.example.com")
 	codeFlag := flag.String("code", "", "код подключения из админки")
 	noBrowser := flag.Bool("no-browser", false, "не открывать браузер")
 	port := flag.Int("port", 0, "порт локального интерфейса (0 = случайный)")
+	noScreen := flag.Bool("allow-screen-off", false, "не держать экран включённым на зарядке")
+	keepLock := flag.Bool("keep-lock-screen", false, "не отключать экран блокировки")
 	only := flag.String("serial", "", "работать только с телефоном с этим серийным номером (adb serial)")
 	flag.Parse()
 
@@ -68,6 +70,8 @@ func main() {
 
 	mgr := NewManager(adb, holder)
 	mgr.Only = *only
+	mgr.KeepScreenOn = !*noScreen
+	mgr.NoLockScreen = !*keepLock
 	go mgr.Loop()
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
@@ -118,11 +122,13 @@ func newHandler(mgr *Manager, holder *configHolder) http.Handler {
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		phones, logs := mgr.Snapshot()
 		writeJSON(w, map[string]any{
-			"config":  holder.Get(),
-			"phones":  phones,
-			"logs":    logs,
-			"auto":    mgr.Auto,
-			"version": version,
+			"config":         holder.Get(),
+			"phones":         phones,
+			"logs":           logs,
+			"auto":           mgr.Auto,
+			"keep_screen_on": mgr.KeepScreenOn,
+			"no_lock_screen": mgr.NoLockScreen,
+			"version":        version,
 		})
 	})
 
@@ -172,6 +178,23 @@ func newHandler(mgr *Manager, holder *configHolder) http.Handler {
 		}
 		mgr.Auto = r.URL.Query().Get("on") == "1"
 		writeJSON(w, map[string]any{"ok": true, "auto": mgr.Auto})
+	})
+
+	mux.HandleFunc("/api/options", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !sameOrigin(r) {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		q := r.URL.Query()
+		mgr.mu.Lock()
+		if v := q.Get("keep_screen_on"); v != "" {
+			mgr.KeepScreenOn = v == "1"
+		}
+		if v := q.Get("no_lock_screen"); v != "" {
+			mgr.NoLockScreen = v == "1"
+		}
+		mgr.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("/api/provision", func(w http.ResponseWriter, r *http.Request) {
