@@ -6,6 +6,7 @@ from app.admin.views import (
     BlacklistedPhoneAdmin,
     AbusersAnalyticsView
 )
+from app.admin.provisioning import ProvisioningView
 
 __all__ = [
     "ApiKeyAdmin",
@@ -13,5 +14,6 @@ __all__ = [
     "SmsTaskAdmin",
     "SmsTemplateAdmin",
     "BlacklistedPhoneAdmin",
-    "AbusersAnalyticsView"
+    "AbusersAnalyticsView",
+    "ProvisioningView",
 ]

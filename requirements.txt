@@ -39,3 +39,4 @@ watchfiles==1.2.0
 websockets==17.1
 wrapt==2.4.1
 WTForms==3.2.2
+segno==1.6.6

@@ -165,6 +165,38 @@ def test_suite():
         assert res.status_code == 200
         print("✓ SQLAdmin login interface accessible (200 OK)")
 
+        # 9. Zero-touch provisioning: admin creates a QR code, phone enrolls itself
+        print("✓ Testing phone provisioning (QR / code / .exe enrollment)...")
+        res = client.post("/admin/login", data={"username": "admin", "password": "admin123"}, follow_redirects=False)
+        assert res.status_code in (302, 303)
+        res = client.post("/admin/provisioning/codes", data={"source": "qr", "ttl_minutes": "60", "max_uses": "1", "name_prefix": "Test"}, follow_redirects=False)
+        assert res.status_code == 303
+        page = client.get(res.headers["location"]).text
+        import re as _re
+        code = _re.search(r'data-copy="([A-Z0-9]{4}-[A-Z0-9]{4})"', page).group(1)
+        assert "smsgw://enroll?" in page and "<svg" in page
+
+        hw = f"hw-{uuid.uuid4().hex[:8]}"
+        res = client.post("/api/v1/provision/enroll", json={"code": code.lower().replace("-", ""), "hardware_id": hw, "model": "Pixel", "sim_count": 2})
+        assert res.status_code == 200, res.text
+        enrolled = res.json()
+        assert enrolled["is_new"] and enrolled["token"].startswith("sms_dev_") and enrolled["name"] == "Test 1"
+
+        # Same phone again → same device/token even though the code is used up
+        res = client.post("/api/v1/provision/enroll", json={"code": code, "hardware_id": hw})
+        assert res.status_code == 200 and res.json()["token"] == enrolled["token"] and not res.json()["is_new"]
+        # Another phone → rejected (max_uses=1)
+        res = client.post("/api/v1/provision/enroll", json={"code": code, "hardware_id": hw + "x"})
+        assert res.status_code == 410
+        # Unknown code
+        assert client.post("/api/v1/provision/enroll", json={"code": "ZZZZ-ZZZZ"}).status_code == 404
+
+        # Enrolled device can connect over WebSocket with the issued token
+        with client.websocket_connect(f"/ws/device?token={enrolled['token']}") as ws2:
+            ws2.send_text(json.dumps({"type": "heartbeat", "battery_level": 50}))
+            assert json.loads(ws2.receive_text())["type"] == "heartbeat_ack"
+        print(f"✓ Phone enrolled with code {code} as '{enrolled['name']}' and connected via WebSocket")
+
     print("\n🎉 ALL PRODUCTION BACKEND TESTS PASSED SUCCESSFULLY! 🎉\n")
 
 

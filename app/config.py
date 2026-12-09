@@ -27,6 +27,18 @@ class Settings(BaseSettings):
     # Balance Protection: Strictly allow only Russian mobile numbers (+79XXXXXXXXX)
     ONLY_RU_MOBILE: bool = True
 
+    # Public base URL of this server as phones should reach it (e.g. https://sms.example.com).
+    # Used in QR codes and in the Windows USB installer. If empty, it is taken from the admin request.
+    PUBLIC_URL: str = ""
+
+    # Folder with distributable files: Android APK (sms-gateway.apk + app-info.json)
+    # and the Windows USB installer template (SMSGateway-Setup.exe)
+    DOWNLOADS_DIR: str = "downloads"
+
+    # Default lifetime of QR / short enrollment codes (minutes) and of codes baked into the .exe (days)
+    ENROLL_CODE_TTL_MINUTES: int = 60
+    EXE_CODE_TTL_DAYS: int = 30
+
     class Config:
         env_file = ".env"
         extra = "ignore"

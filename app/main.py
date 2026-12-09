@@ -28,10 +28,12 @@ from app.admin import (
     SmsTaskAdmin,
     SmsTemplateAdmin,
     BlacklistedPhoneAdmin,
-    AbusersAnalyticsView
+    AbusersAnalyticsView,
+    ProvisioningView,
 )
 from app.api.v1 import api_v1_router
 from app.ws.endpoint import router as ws_router
+from app.api.downloads import router as downloads_router
 from app.ws.manager import manager
 from app.core.limiter import limiter
 
@@ -223,6 +225,7 @@ admin = SMSGatewayAdmin(
     base_url="/admin",
     templates_dir="app/templates"
 )
+admin.add_base_view(ProvisioningView)
 admin.add_view(ApiKeyAdmin)
 admin.add_view(DeviceAdmin)
 admin.add_view(SmsTemplateAdmin)
@@ -233,6 +236,7 @@ admin.add_base_view(AbusersAnalyticsView)
 # Include API Routers
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 app.include_router(ws_router)
+app.include_router(downloads_router)
 
 
 @app.get("/", include_in_schema=False)

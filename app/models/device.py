@@ -28,6 +28,13 @@ class Device(Base):
     hourly_sent_count = Column(Integer, default=0, server_default="0", nullable=False)
     max_hourly_per_sim = Column(Integer, default=30, server_default="30", nullable=False)
 
+    # Hardware / provisioning info (filled automatically on self-enrollment)
+    hardware_id = Column(String(64), nullable=True, index=True)
+    model = Column(String(100), nullable=True)
+    android_version = Column(String(20), nullable=True)
+    app_version = Column(String(20), nullable=True)
+    enrolled_via = Column(String(16), nullable=True)  # qr | code | exe | manual
+
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     tasks = relationship("SmsTask", back_populates="device")

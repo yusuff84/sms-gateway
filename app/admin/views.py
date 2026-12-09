@@ -1,6 +1,6 @@
 from datetime import datetime, timezone, timedelta
 from typing import Optional
-from markupsafe import Markup
+from markupsafe import Markup, escape
 from sqlalchemy import select, func, desc, case
 from starlette.requests import Request
 from starlette.responses import Response, RedirectResponse
@@ -133,6 +133,7 @@ class DeviceAdmin(BaseAdminModelView, model=Device):
     column_list = [
         Device.id,
         Device.name,
+        Device.model,
         Device.is_online,
         Device.battery_level,
         Device.total_sent_count,
@@ -143,6 +144,15 @@ class DeviceAdmin(BaseAdminModelView, model=Device):
     column_formatters = {
         Device.is_online: format_device_online_badge,
         Device.battery_level: format_device_battery_badge,
+        Device.name: lambda m, a: Markup(
+            f'<span class="fw-semibold">{escape(m.name)}</span> '
+            f'<a href="/admin/provisioning?tab=manual&device={m.id}" class="ms-1 text-muted" title="QR и данные для подключения">'
+            '<i class="fa-solid fa-qrcode"></i></a>'
+        ),
+        Device.model: lambda m, a: Markup(
+            f'<span class="text-muted small">{escape(m.model or "—")}'
+            + (f' · Android {escape(m.android_version)}' if m.android_version else '') + '</span>'
+        ),
         Device.total_sent_count: lambda m, a: Markup(
             f'<span class="badge px-3 py-1 fw-bold fs-4" style="background: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; border-radius: 9999px;">{m.total_sent_count}</span>'
         ),
@@ -150,6 +160,12 @@ class DeviceAdmin(BaseAdminModelView, model=Device):
     column_searchable_list = [Device.name, Device.token]
     column_sortable_list = [Device.id, Device.is_online, Device.total_sent_count, Device.last_ping_at]
     form_columns = [Device.name, Device.token, Device.sim_count, Device.max_hourly_per_sim, Device.is_active]
+    column_details_list = [
+        Device.id, Device.name, Device.token, Device.is_active, Device.is_online, Device.model,
+        Device.android_version, Device.app_version, Device.enrolled_via, Device.hardware_id,
+        Device.sim_count, Device.max_hourly_per_sim, Device.total_sent_count, Device.battery_level,
+        Device.last_ping_at, Device.created_at,
+    ]
 
 
 class SmsTemplateAdmin(BaseAdminModelView, model=SmsTemplate):

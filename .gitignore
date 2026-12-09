@@ -42,3 +42,7 @@ htmlcov/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Built distributables (upload via admin or build with scripts/build-release.sh)
+downloads/*
+!downloads/.gitkeep

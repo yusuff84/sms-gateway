@@ -1,0 +1,426 @@
+{% extends "sqladmin/layout.html" %}
+
+{% block content %}
+<style>
+  .pv-card { border: 0; border-radius: 20px; box-shadow: 0 1px 3px rgba(15,23,42,.06), 0 1px 2px rgba(15,23,42,.04); background: #fff; }
+  .pv-tabs .nav-link { border-radius: 9999px; font-weight: 600; color: #334155; padding: .45rem 1rem; }
+  .pv-tabs .nav-link.active { background: #09090b; color: #fff; }
+  .pv-tabs .nav-link.active i { color: #2dd4bf; }
+  .pv-qr { background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; padding: 14px; display: inline-block; }
+  .pv-qr svg { width: 260px; height: 260px; display: block; }
+  .pv-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 2rem; font-weight: 800; letter-spacing: .12em; color: #09090b; }
+  .pv-step { display: flex; gap: 12px; margin-bottom: 14px; }
+  .pv-step .num { flex: 0 0 28px; height: 28px; border-radius: 9999px; background: #f0fdfa; color: #0f766e; border: 1px solid #99f6e4; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: .8rem; }
+  .pv-pill { border-radius: 9999px; padding: .2rem .7rem; font-size: .72rem; font-weight: 600; border: 1px solid; display: inline-flex; align-items: center; gap: 6px; }
+  .pv-pill.ok { background: #f0fdfa; color: #0f766e; border-color: #99f6e4; }
+  .pv-pill.off { background: #f8fafc; color: #64748b; border-color: #e2e8f0; }
+  .pv-pill.bad { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+  .pv-pill.warn { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+  .pv-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; word-break: break-all; }
+  .pv-copy { cursor: pointer; }
+  .form-control, .form-select { border-radius: 12px; }
+  .btn { border-radius: 9999px; }
+</style>
+
+<div class="container-xl py-4">
+
+  <!-- Header -->
+  <div class="page-header d-print-none mb-3">
+    <div class="row g-2 align-items-center">
+      <div class="col">
+        <div class="text-uppercase fw-bold" style="letter-spacing: .08em; font-size: .7rem; color: #64748b;">Пул устройств</div>
+        <h2 class="page-title mt-1 d-flex align-items-center">
+          <span class="avatar me-3" style="background:#f0fdfa;color:#0d9488;border-radius:12px;width:36px;height:36px;"><i class="fa-solid fa-qrcode"></i></span>
+          <span style="color:#09090b;font-weight:800;">Подключение телефонов</span>
+          <span class="text-muted ms-2 fw-medium fs-3">&middot; QR, USB (.exe) или вручную</span>
+        </h2>
+      </div>
+      <div class="col-auto ms-auto">
+        <a href="/admin/device/list" class="btn btn-sm" style="background:#09090b;color:#fff;"><i class="fa-solid fa-mobile-screen-button me-2" style="color:#2dd4bf;"></i>Все устройства ({{ devices|length }})</a>
+      </div>
+    </div>
+  </div>
+
+  {% if flash %}
+  <div class="alert alert-{{ flash.type }} mb-3" style="border-radius:14px;">{{ flash.text }}</div>
+  {% endif %}
+
+  <!-- Server URL -->
+  <div class="pv-card p-3 mb-3">
+    <form method="POST" action="/admin/provisioning/server-url" class="row g-2 align-items-center">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <div class="col-auto"><i class="fa-solid fa-server text-muted me-1"></i><span class="fw-semibold">Адрес сервера для телефонов:</span></div>
+      <div class="col"><input type="text" name="server_url" class="form-control form-control-sm pv-mono" value="{{ base_url }}" placeholder="https://sms.example.com"></div>
+      <div class="col-auto">
+        <button class="btn btn-sm btn-outline-secondary" type="submit">Применить</button>
+        {% if base_url_is_override %}
+          <button class="btn btn-sm btn-link text-muted" type="submit" name="server_url" value="" title="Сбросить на значение по умолчанию">сбросить</button>
+        {% endif %}
+      </div>
+      <div class="col-12 text-muted small">
+        Этот адрес попадает в QR-коды и в .exe-установщик. Телефон должен иметь к нему доступ.
+        {% if not base_url_env %}Чтобы задать навсегда — переменная окружения <code>PUBLIC_URL</code>.{% endif %}
+        {% if base_url.startswith('http://localhost') or base_url.startswith('http://127.') %}
+          <span class="text-danger fw-semibold">localhost недоступен с телефона — укажите IP компьютера в сети или домен.</span>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+
+  <!-- Tabs -->
+  <div class="nav pv-tabs mb-3 gap-1">
+    <a class="nav-link {% if tab == 'qr' %}active{% endif %}" href="?tab=qr"><i class="fa-solid fa-qrcode me-2"></i>QR-код (быстро)</a>
+    <a class="nav-link {% if tab == 'exe' %}active{% endif %}" href="?tab=exe"><i class="fa-brands fa-windows me-2"></i>USB-установщик (.exe)</a>
+    <a class="nav-link {% if tab == 'manual' %}active{% endif %}" href="?tab=manual"><i class="fa-solid fa-sliders me-2"></i>Ручная настройка</a>
+    <a class="nav-link {% if tab == 'files' %}active{% endif %}" href="?tab=files"><i class="fa-solid fa-box-archive me-2"></i>Файлы (APK / EXE)</a>
+  </div>
+
+  {% if tab == 'qr' %}
+  <!-- ================= QR TAB ================= -->
+  <div class="row g-3">
+    <div class="col-lg-7">
+      <div class="pv-card p-4 h-100">
+        {% if qr %}
+          <div class="d-flex flex-wrap gap-4 align-items-start">
+            <div class="pv-qr">{{ qr.svg }}</div>
+            <div class="flex-fill" style="min-width:220px;">
+              <div class="text-muted small fw-semibold text-uppercase" style="letter-spacing:.06em;">Код подключения</div>
+              <div class="pv-code pv-copy" data-copy="{{ qr.code }}" title="Скопировать">{{ qr.code }}</div>
+              <div class="mt-2 d-flex flex-wrap gap-2">
+                {% if qr.state == 'active' %}<span class="pv-pill ok"><i class="fa-solid fa-circle-check"></i>Активен</span>
+                {% elif qr.state == 'expired' %}<span class="pv-pill bad">Истёк</span>
+                {% elif qr.state == 'exhausted' %}<span class="pv-pill warn">Использован</span>
+                {% else %}<span class="pv-pill off">Отозван</span>{% endif %}
+                <span class="pv-pill off"><i class="fa-regular fa-clock"></i>до {{ qr.expires_msk }}</span>
+                <span class="pv-pill off"><i class="fa-solid fa-mobile-screen"></i>{{ qr.uses }} / {{ qr.max_uses or '∞' }}</span>
+              </div>
+              <div class="mt-3 text-muted small">
+                <div class="pv-step"><div class="num">1</div><div>Установите приложение SMS Gateway на телефон{% if app_info.available %} — <a href="/download/sms-gateway.apk">скачать APK</a>{% endif %}.</div></div>
+                <div class="pv-step"><div class="num">2</div><div>Откройте приложение → <b>«Сканировать QR»</b> и наведите камеру на этот код.</div></div>
+                <div class="pv-step"><div class="num">3</div><div>Телефон сам зарегистрируется, получит токен и запустит шлюз. Новое устройство появится справа.</div></div>
+                <div class="pv-step mb-0"><div class="num"><i class="fa-solid fa-keyboard" style="font-size:.7rem"></i></div><div>Нет камеры? В приложении выберите <b>«Ввести код»</b>: адрес <span class="pv-mono">{{ base_url }}</span> и код <b>{{ qr.code }}</b>.</div></div>
+              </div>
+              {% if qr.state == 'active' %}
+              <form method="POST" action="/admin/provisioning/codes/{{ qr.id }}/revoke" class="mt-2">
+                <button class="btn btn-sm btn-outline-danger"><i class="fa-solid fa-ban me-1"></i>Отозвать код</button>
+              </form>
+              {% endif %}
+            </div>
+          </div>
+          <details class="mt-3"><summary class="text-muted small">Ссылка внутри QR</summary><div class="pv-mono text-muted mt-1">{{ qr.link }}</div></details>
+        {% else %}
+          <div class="text-center py-4">
+            <i class="fa-solid fa-qrcode mb-3 d-block" style="font-size:3rem;color:#0d9488;"></i>
+            <div class="h3 fw-bold">Нет активного QR-кода</div>
+            <div class="text-muted mb-3">Создайте код справа — один код может подключить сразу несколько телефонов.</div>
+          </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="col-lg-5">
+      <div class="pv-card p-4 mb-3">
+        <h3 class="fw-bold mb-3"><i class="fa-solid fa-plus me-2" style="color:#0d9488;"></i>Новый QR-код</h3>
+        <form method="POST" action="/admin/provisioning/codes">
+          <input type="hidden" name="source" value="qr">
+          <div class="row g-2">
+            <div class="col-6">
+              <label class="form-label small text-muted">Действует</label>
+              <select name="ttl_minutes" class="form-select form-select-sm">
+                <option value="15">15 минут</option>
+                <option value="{{ qr_ttl_minutes }}" selected>{{ qr_ttl_minutes }} мин</option>
+                <option value="1440">24 часа</option>
+                <option value="10080">7 дней</option>
+                <option value="0">Бессрочно</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label class="form-label small text-muted">Телефонов</label>
+              <select name="max_uses" class="form-select form-select-sm">
+                <option value="1">1 телефон</option>
+                <option value="5">до 5</option>
+                <option value="20">до 20</option>
+                <option value="0" selected>Без лимита</option>
+              </select>
+            </div>
+          </div>
+          <details class="mt-2">
+            <summary class="small text-muted">Дополнительно</summary>
+            <div class="row g-2 mt-1">
+              <div class="col-7">
+                <label class="form-label small text-muted">Префикс имени</label>
+                <input name="name_prefix" class="form-control form-control-sm" placeholder="напр. «Шлюз» → Шлюз 1, Шлюз 2">
+              </div>
+              <div class="col-5">
+                <label class="form-label small text-muted">SMS/час на SIM</label>
+                <input name="max_hourly_per_sim" type="number" min="1" value="30" class="form-control form-control-sm">
+              </div>
+              <div class="col-12">
+                <label class="form-label small text-muted">Метка</label>
+                <input name="label" class="form-control form-control-sm" placeholder="QR-подключение">
+              </div>
+            </div>
+          </details>
+          <button class="btn w-100 mt-3" style="background:#0d9488;color:#fff;"><i class="fa-solid fa-qrcode me-2"></i>Создать QR-код</button>
+        </form>
+      </div>
+
+      <div class="pv-card p-4">
+        <div class="d-flex align-items-center mb-2">
+          <h3 class="fw-bold mb-0 flex-fill">Недавно подключённые</h3>
+          <span class="text-muted small"><span class="status-dot status-dot-animated me-1" style="background:#0d9488;"></span>обновляется</span>
+        </div>
+        <div id="pv-recent" class="small text-muted">Загрузка…</div>
+      </div>
+    </div>
+  </div>
+
+  {% elif tab == 'exe' %}
+  <!-- ================= EXE TAB ================= -->
+  <div class="row g-3">
+    <div class="col-lg-7">
+      <div class="pv-card p-4 h-100">
+        <h3 class="fw-bold mb-3"><i class="fa-brands fa-windows me-2" style="color:#0d9488;"></i>Автонастройка телефонов по USB</h3>
+        <div class="pv-step"><div class="num">1</div><div>Скачайте установщик справа — <b>адрес сервера и код подключения уже встроены в файл</b>, ничего вводить не нужно.</div></div>
+        <div class="pv-step"><div class="num">2</div><div>На телефоне включите <b>«Отладку по USB»</b>: Настройки → О телефоне → 7 раз нажать «Номер сборки» → Для разработчиков → Отладка по USB.
+          <div class="text-muted small mt-1">Xiaomi/Redmi/POCO: также включите «Отладка по USB (настройки безопасности)» и «Установка через USB».</div></div></div>
+        <div class="pv-step"><div class="num">3</div><div>Запустите <b>SMSGateway-Setup.exe</b> на Windows-компьютере и подключите телефоны кабелем (можно сразу несколько, через хаб).</div></div>
+        <div class="pv-step"><div class="num">4</div><div>На телефоне подтвердите <b>«Разрешить отладку по USB»</b>. Дальше всё автоматически:
+          <ul class="text-muted small mt-1 mb-0">
+            <li>установка / обновление приложения</li>
+            <li>выдача разрешений (SMS, телефон, уведомления)</li>
+            <li>отключение оптимизации батареи и фоновых ограничений</li>
+            <li>регистрация на сервере и запуск шлюза</li>
+          </ul></div></div>
+        <div class="pv-step mb-0"><div class="num"><i class="fa-solid fa-check" style="font-size:.7rem"></i></div><div>Когда напротив телефона появится «Готово», его можно отключать от компьютера. Отладку по USB потом можно выключить.</div></div>
+      </div>
+    </div>
+    <div class="col-lg-5">
+      <div class="pv-card p-4">
+        <h3 class="fw-bold mb-3">Скачать установщик</h3>
+        {% if not exe_available %}
+          <div class="alert alert-warning small" style="border-radius:12px;">Шаблон <code>SMSGateway-Setup.exe</code> ещё не загружен на сервер. Загрузите его во вкладке <a href="?tab=files">«Файлы»</a>.</div>
+        {% endif %}
+        {% if not app_info.available %}
+          <div class="alert alert-warning small" style="border-radius:12px;">APK не загружен — установщик сможет только настроить уже установленное приложение. <a href="?tab=files">Загрузить APK</a>.</div>
+        {% endif %}
+        <form method="POST" action="/admin/provisioning/exe">
+          <div class="row g-2">
+            <div class="col-6">
+              <label class="form-label small text-muted">Код в установщике действует</label>
+              <select name="ttl_days" class="form-select form-select-sm">
+                <option value="1">1 день</option>
+                <option value="7">7 дней</option>
+                <option value="{{ exe_ttl_days }}" selected>{{ exe_ttl_days }} дней</option>
+                <option value="365">1 год</option>
+                <option value="0">Бессрочно</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label class="form-label small text-muted">Телефонов</label>
+              <select name="max_uses" class="form-select form-select-sm">
+                <option value="1">1</option>
+                <option value="10">до 10</option>
+                <option value="50">до 50</option>
+                <option value="0" selected>Без лимита</option>
+              </select>
+            </div>
+            <div class="col-7">
+              <label class="form-label small text-muted">Префикс имени</label>
+              <input name="name_prefix" class="form-control form-control-sm" placeholder="пусто = модель телефона">
+            </div>
+            <div class="col-5">
+              <label class="form-label small text-muted">SMS/час на SIM</label>
+              <input name="max_hourly_per_sim" type="number" min="1" value="30" class="form-control form-control-sm">
+            </div>
+          </div>
+          <div class="small text-muted mt-2">Сервер: <span class="pv-mono">{{ base_url }}</span></div>
+          <button class="btn w-100 mt-3" style="background:#09090b;color:#fff;" {% if not exe_available %}disabled{% endif %}><i class="fa-solid fa-download me-2" style="color:#2dd4bf;"></i>Скачать SMSGateway-Setup.exe</button>
+        </form>
+        <div class="text-muted small mt-3">Каждое скачивание создаёт новый код подключения (видно в таблице ниже) — его можно отозвать, и старый установщик перестанет работать.</div>
+      </div>
+    </div>
+  </div>
+
+  {% elif tab == 'manual' %}
+  <!-- ================= MANUAL TAB ================= -->
+  <div class="row g-3">
+    <div class="col-lg-5">
+      <div class="pv-card p-4 mb-3">
+        <h3 class="fw-bold mb-3"><i class="fa-solid fa-plus me-2" style="color:#0d9488;"></i>Создать устройство вручную</h3>
+        <form method="POST" action="/admin/provisioning/devices">
+          <label class="form-label small text-muted">Название</label>
+          <input name="name" class="form-control form-control-sm mb-2" placeholder="Samsung A12 #1" required>
+          <div class="row g-2">
+            <div class="col-6">
+              <label class="form-label small text-muted">SIM-карт</label>
+              <select name="sim_count" class="form-select form-select-sm"><option value="1">1</option><option value="2">2</option></select>
+            </div>
+            <div class="col-6">
+              <label class="form-label small text-muted">SMS/час на SIM</label>
+              <input name="max_hourly_per_sim" type="number" min="1" value="30" class="form-control form-control-sm">
+            </div>
+          </div>
+          <label class="form-label small text-muted mt-2">Токен (пусто = сгенерировать)</label>
+          <input name="token" class="form-control form-control-sm pv-mono" placeholder="sms_dev_…">
+          <button class="btn w-100 mt-3" style="background:#0d9488;color:#fff;">Создать</button>
+        </form>
+      </div>
+      <div class="pv-card p-4">
+        <h3 class="fw-bold mb-2">Данные для существующего устройства</h3>
+        <form method="GET" action="/admin/provisioning" class="d-flex gap-2">
+          <input type="hidden" name="tab" value="manual">
+          <select name="device" class="form-select form-select-sm">
+            {% for d in devices %}<option value="{{ d.id }}" {% if device and device.id == d.id %}selected{% endif %}>#{{ d.id }} · {{ d.name }}{% if not d.is_active %} (выкл.){% endif %}</option>{% endfor %}
+          </select>
+          <button class="btn btn-sm btn-outline-secondary">Показать</button>
+        </form>
+      </div>
+    </div>
+    <div class="col-lg-7">
+      <div class="pv-card p-4 h-100">
+        {% if device %}
+          <div class="d-flex flex-wrap gap-4 align-items-start">
+            <div class="pv-qr">{{ device.svg }}</div>
+            <div class="flex-fill" style="min-width:240px;">
+              <div class="h3 fw-bold mb-1">{{ device.name }}</div>
+              <div class="mb-3">
+                {% if device.is_online %}<span class="pv-pill ok"><span class="status-dot status-dot-animated" style="background:#0d9488;"></span>В сети</span>{% else %}<span class="pv-pill off">Офлайн</span>{% endif %}
+                {% if device.model %}<span class="pv-pill off ms-1">{{ device.model }}</span>{% endif %}
+              </div>
+              <label class="form-label small text-muted mb-0">Адрес сервера</label>
+              <div class="pv-mono pv-copy mb-2" data-copy="{{ base_url }}">{{ base_url }} <i class="fa-regular fa-copy text-muted"></i></div>
+              <label class="form-label small text-muted mb-0">Токен устройства</label>
+              <div class="pv-mono pv-copy mb-3" data-copy="{{ device.token }}">{{ device.token }} <i class="fa-regular fa-copy text-muted"></i></div>
+              <div class="text-muted small">
+                В приложении: <b>«Сканировать QR»</b> — этот QR сразу привяжет телефон к устройству «{{ device.name }}».
+                Или <b>«Ручная настройка»</b> → вставьте адрес и токен.
+              </div>
+              <a class="btn btn-sm btn-outline-secondary mt-3" href="/admin/device/edit/{{ device.id }}"><i class="fa-solid fa-pen me-1"></i>Параметры устройства</a>
+            </div>
+          </div>
+        {% else %}
+          <div class="text-center py-5 text-muted">
+            <i class="fa-solid fa-sliders mb-3 d-block" style="font-size:2.5rem;color:#0d9488;"></i>
+            Создайте устройство или выберите существующее — здесь появятся адрес сервера, токен и QR для привязки.
+          </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  {% elif tab == 'files' %}
+  <!-- ================= FILES TAB ================= -->
+  <div class="row g-3">
+    <div class="col-lg-6">
+      <div class="pv-card p-4 h-100">
+        <h3 class="fw-bold mb-1"><i class="fa-brands fa-android me-2" style="color:#0d9488;"></i>Android-приложение (APK)</h3>
+        <div class="mb-3">
+          {% if app_info.available %}
+            <span class="pv-pill ok">Загружен</span>
+            <span class="pv-pill off ms-1">версия {{ app_info.version_name or '?' }} ({{ app_info.version_code or '?' }})</span>
+            <span class="pv-pill off ms-1">{{ (app_info.size / 1024 / 1024)|round(1) }} МБ</span>
+            <div class="mt-2 small">Публичная ссылка: <a class="pv-mono" href="/download/sms-gateway.apk">{{ base_url }}/download/sms-gateway.apk</a></div>
+          {% else %}<span class="pv-pill bad">Не загружен</span>{% endif %}
+        </div>
+        <form method="POST" action="/admin/provisioning/upload" enctype="multipart/form-data">
+          <input type="hidden" name="kind" value="apk">
+          <input type="file" name="file" accept=".apk" class="form-control form-control-sm mb-2" required>
+          <div class="row g-2">
+            <div class="col-6"><input name="version_code" type="number" class="form-control form-control-sm" placeholder="versionCode (напр. 2)"></div>
+            <div class="col-6"><input name="version_name" class="form-control form-control-sm" placeholder="versionName (напр. 1.1.0)"></div>
+          </div>
+          <div class="small text-muted mt-1">Версия нужна .exe-установщику, чтобы обновлять приложение на телефонах только когда вышла новая.</div>
+          <button class="btn btn-sm mt-2" style="background:#0d9488;color:#fff;">Загрузить APK</button>
+        </form>
+      </div>
+    </div>
+    <div class="col-lg-6">
+      <div class="pv-card p-4 h-100">
+        <h3 class="fw-bold mb-1"><i class="fa-brands fa-windows me-2" style="color:#0d9488;"></i>Шаблон установщика (.exe)</h3>
+        <div class="mb-3">{% if exe_available %}<span class="pv-pill ok">Загружен</span>{% else %}<span class="pv-pill bad">Не загружен</span>{% endif %}</div>
+        <form method="POST" action="/admin/provisioning/upload" enctype="multipart/form-data">
+          <input type="hidden" name="kind" value="exe">
+          <input type="file" name="file" accept=".exe" class="form-control form-control-sm mb-2" required>
+          <button class="btn btn-sm" style="background:#09090b;color:#fff;">Загрузить .exe</button>
+        </form>
+        <div class="small text-muted mt-2">Собирается из папки <code>installer/</code> командой <code>installer/build.sh</code>. Файлы хранятся в папке <code>DOWNLOADS_DIR</code> (по умолчанию <code>downloads/</code>).</div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- Enrollment codes table -->
+  <div class="pv-card mt-3">
+    <div class="p-3 border-bottom d-flex align-items-center" style="border-color:#f1f5f9!important;">
+      <h3 class="fw-bold mb-0 flex-fill">Коды подключения</h3>
+      <span class="text-muted small">последние 30</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-vcenter card-table mb-0">
+        <thead><tr><th>Код</th><th>Тип</th><th>Метка</th><th class="text-center">Телефонов</th><th>Действует до</th><th>Статус</th><th class="text-end"></th></tr></thead>
+        <tbody>
+          {% for c in codes %}
+          <tr>
+            <td><a href="?tab=qr&code={{ c.id }}" class="pv-mono fw-bold text-dark">{{ c.code }}</a></td>
+            <td>{% if c.source == 'exe' %}<span class="pv-pill off"><i class="fa-brands fa-windows"></i>.exe</span>{% elif c.source == 'qr' %}<span class="pv-pill off"><i class="fa-solid fa-qrcode"></i>QR</span>{% else %}<span class="pv-pill off">{{ c.source }}</span>{% endif %}</td>
+            <td class="text-muted">{{ c.label }}{% if c.name_prefix %} · «{{ c.name_prefix }}»{% endif %}</td>
+            <td class="text-center fw-semibold">{{ c.uses }} / {{ c.max_uses or '∞' }}</td>
+            <td class="text-muted small">{{ c.expires_msk }}</td>
+            <td>
+              {% if c.state == 'active' %}<span class="pv-pill ok">Активен</span>
+              {% elif c.state == 'expired' %}<span class="pv-pill bad">Истёк</span>
+              {% elif c.state == 'exhausted' %}<span class="pv-pill warn">Исчерпан</span>
+              {% else %}<span class="pv-pill off">Отозван</span>{% endif %}
+            </td>
+            <td class="text-end">
+              {% if c.state == 'active' %}
+              <form method="POST" action="/admin/provisioning/codes/{{ c.id }}/revoke" class="d-inline">
+                <button class="btn btn-sm btn-outline-danger">Отозвать</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7" class="text-center text-muted py-4">Кодов ещё нет</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  document.querySelectorAll('.pv-copy').forEach(function (el) {
+    el.addEventListener('click', function () {
+      navigator.clipboard && navigator.clipboard.writeText(el.dataset.copy).then(function () {
+        el.style.opacity = .5; setTimeout(function () { el.style.opacity = 1; }, 300);
+      });
+    });
+  });
+
+  var box = document.getElementById('pv-recent');
+  if (!box) return;
+  var via = { qr: 'QR', code: 'код', exe: 'USB .exe', manual: 'вручную' };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  function load() {
+    fetch('/admin/provisioning/recent.json', { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (list) {
+        if (!list.length) { box.innerHTML = 'Пока нет устройств'; return; }
+        box.innerHTML = list.map(function (d) {
+          var st = d.is_online ? '<span class="pv-pill ok"><span class="status-dot status-dot-animated" style="background:#0d9488;"></span>В сети</span>'
+                               : '<span class="pv-pill off">Офлайн</span>';
+          return '<div class="d-flex align-items-center py-2 border-bottom" style="border-color:#f1f5f9!important;">' +
+            '<i class="fa-solid fa-mobile-screen me-2" style="color:#0d9488;"></i>' +
+            '<div class="flex-fill"><div class="fw-semibold text-dark">' + esc(d.name) + '</div>' +
+            '<div class="text-muted" style="font-size:.72rem;">' + esc(d.model || '') + (d.android_version ? ' · Android ' + esc(d.android_version) : '') +
+            (d.enrolled_via ? ' · ' + esc(via[d.enrolled_via] || d.enrolled_via) : '') + ' · ' + esc(d.created_msk) + '</div></div>' + st + '</div>';
+        }).join('');
+      }).catch(function () {});
+  }
+  load(); setInterval(load, 3000);
+})();
+</script>
+{% endblock %}

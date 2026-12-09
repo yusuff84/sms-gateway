@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMS Gateway — автонастройка телефонов</title>
+<style>
+  :root { --ink:#09090b; --muted:#64748b; --line:#e2e8f0; --teal:#0d9488; --teal-bg:#f0fdfa; --teal-line:#99f6e4;
+          --red:#b91c1c; --red-bg:#fef2f2; --red-line:#fecaca; --amber:#b45309; --amber-bg:#fffbeb; --amber-line:#fde68a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", Inter, system-ui, sans-serif; background:#f8fafc; color:var(--ink); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 22px 60px; }
+  h1 { font-size: 24px; margin: 0; font-weight: 800; letter-spacing: -.02em; }
+  h1 .dot { color: var(--teal); }
+  .sub { color: var(--muted); margin-top: 4px; font-size: 14px; }
+  .card { background:#fff; border-radius: 18px; box-shadow: 0 1px 3px rgba(15,23,42,.06); padding: 18px 20px; margin-top: 16px; }
+  .row { display:flex; gap: 14px; align-items:center; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  .pill { display:inline-flex; align-items:center; gap:6px; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; border:1px solid var(--line); color: var(--muted); background:#f8fafc; white-space: nowrap; }
+  .pill.ok { color:#0f766e; background:var(--teal-bg); border-color:var(--teal-line); }
+  .pill.bad { color:var(--red); background:var(--red-bg); border-color:var(--red-line); }
+  .pill.warn { color:var(--amber); background:var(--amber-bg); border-color:var(--amber-line); }
+  .mono { font-family: Consolas, ui-monospace, monospace; }
+  input { border:1px solid var(--line); border-radius: 12px; padding: 9px 12px; font-size: 14px; width: 100%; font-family: inherit; }
+  button { border:0; border-radius: 999px; padding: 9px 16px; font-weight: 600; cursor:pointer; font-size: 13px; font-family: inherit; }
+  .btn-dark { background: var(--ink); color:#fff; }
+  .btn-teal { background: var(--teal); color:#fff; }
+  .btn-ghost { background: #fff; border:1px solid var(--line); color: var(--ink); }
+  .btn-ghost:hover { background:#f1f5f9; }
+  .phones { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; }
+  .phone { background:#fff; border-radius: 18px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(15,23,42,.06); border: 2px solid transparent; }
+  .phone.done { border-color: var(--teal-line); }
+  .phone.error { border-color: var(--red-line); }
+  .phone.working { border-color: #cbd5e1; }
+  .phone h3 { margin: 0; font-size: 16px; }
+  .phone .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .phone .msg { font-size: 13px; margin-top: 10px; }
+  .steps { margin: 10px 0 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--muted); }
+  .steps li { padding: 2px 0 2px 18px; position: relative; }
+  .steps li::before { content: "✓"; position:absolute; left:0; color: var(--teal); font-weight: 700; }
+  .steps li.cur::before { content: "•"; color: var(--ink); animation: blink 1s infinite; }
+  .steps li.cur { color: var(--ink); font-weight: 600; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .bar { height: 4px; border-radius: 4px; background: #e2e8f0; overflow: hidden; margin-top: 12px; }
+  .bar i { display:block; height:100%; width: 40%; background: var(--teal); animation: slide 1.2s infinite ease-in-out; }
+  @keyframes slide { 0% { margin-left:-40%; } 100% { margin-left:100%; } }
+  .empty { text-align:center; color: var(--muted); padding: 40px 10px; }
+  .empty .big { font-size: 44px; }
+  .help { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap: 14px; font-size: 13px; color:#334155; }
+  .help b { color: var(--ink); }
+  .num { display:inline-flex; width:22px; height:22px; border-radius:999px; background:var(--teal-bg); color:#0f766e; border:1px solid var(--teal-line); align-items:center; justify-content:center; font-weight:800; font-size:11px; margin-right:6px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  pre.log { background: #0f172a; color: #cbd5e1; border-radius: 12px; padding: 12px; max-height: 260px; overflow:auto; font-size: 12px; margin: 10px 0 0; }
+  .switch { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:600; cursor:pointer; user-select:none; }
+  .switch input { width: 38px; height: 22px; appearance:none; background:#cbd5e1; border-radius:999px; position:relative; padding:0; border:0; cursor:pointer; transition: .15s; }
+  .switch input::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; background:#fff; border-radius:999px; transition:.15s; }
+  .switch input:checked { background: var(--teal); }
+  .switch input:checked::after { left: 19px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="row">
+    <div class="grow">
+      <h1>SMS Gateway<span class="dot">.</span> Автонастройка телефонов</h1>
+      <div class="sub">Подключайте телефоны по USB — приложение установится и настроится само.</div>
+    </div>
+    <label class="switch"><input type="checkbox" id="auto" checked> Автоматически</label>
+    <button class="btn-dark" id="provisionAll">Настроить все подключённые</button>
+  </div>
+
+  <!-- Server / code -->
+  <div class="card" id="cfgCard">
+    <div class="row" id="cfgView">
+      <div class="grow">
+        <div style="font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.06em">Сервер</div>
+        <div class="mono" id="cfgServer" style="font-size:15px;font-weight:600">—</div>
+      </div>
+      <div>
+        <div style="font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.06em">Код подключения</div>
+        <div class="mono" id="cfgCode" style="font-size:15px;font-weight:700;letter-spacing:.08em">—</div>
+      </div>
+      <div id="cfgStatus"><span class="pill">проверка…</span></div>
+      <button class="btn-ghost" id="cfgEdit">Изменить</button>
+    </div>
+    <div id="cfgForm" style="display:none">
+      <div class="row">
+        <div class="grow"><input id="inServer" placeholder="Адрес сервера, например https://sms.example.com"></div>
+        <div style="width:200px"><input id="inCode" class="mono" placeholder="Код ABCD-1234"></div>
+        <button class="btn-teal" id="cfgSave">Сохранить</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-top:8px">
+        Код создаётся в админке: «Подключение телефонов» → «QR-код» или «USB-установщик». Проще всего — скачать .exe прямо из админки, тогда ничего вводить не нужно.
+      </div>
+    </div>
+  </div>
+
+  <div class="phones" id="phones"></div>
+  <div class="card empty" id="empty">
+    <div class="big">🔌</div>
+    <div style="font-weight:700;color:var(--ink);font-size:16px;margin-top:6px">Ожидание телефонов…</div>
+    <div style="margin-top:4px">Подключите телефон с включённой «Отладкой по USB».</div>
+  </div>
+
+  <div class="card">
+    <div class="help">
+      <div><span class="num">1</span><b>Включите отладку по USB.</b> Настройки → О телефоне → 7 раз нажмите «Номер сборки» → Для разработчиков → «Отладка по USB».</div>
+      <div><span class="num">2</span><b>Подключите кабелем</b> и на телефоне нажмите «Разрешить» (отметьте «Всегда разрешать с этого компьютера»).</div>
+      <div><span class="num">3</span><b>Ждите «Готово».</b> Установка, разрешения, батарея и регистрация на сервере — автоматически.</div>
+      <div><span class="num">!</span><b>Телефон не появляется?</b> Смените кабель/порт, выберите режим USB «Передача файлов», установите USB-драйвер производителя (Samsung, Xiaomi и др.). Xiaomi: включите «Установка через USB» и «Отладка по USB (настройки безопасности)».</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <details><summary>Журнал</summary><pre class="log" id="log"></pre></details>
+  </div>
+  <div style="text-align:center;color:var(--muted);font-size:12px;margin-top:18px">Чтобы завершить работу программы, закройте её консольное окно · <span id="ver"></span></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let editing = false, lastCfgKey = '';
+
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : null });
+  return r.json();
+}
+
+async function checkCfg() {
+  $('cfgStatus').innerHTML = '<span class="pill">проверка…</span>';
+  try {
+    const r = await (await fetch('/api/check')).json();
+    let html = r.ok ? '<span class="pill ok">✓ код действует</span>' : `<span class="pill bad">✕ ${esc(r.reason)}</span>`;
+    if (r.ok && r.app && !r.app.available) html += ' <span class="pill warn">APK не загружен на сервер</span>';
+    else if (r.ok && r.app && r.app.version_name) html += ` <span class="pill">приложение v${esc(r.app.version_name)}</span>`;
+    $('cfgStatus').innerHTML = html;
+  } catch (e) { $('cfgStatus').innerHTML = '<span class="pill bad">ошибка проверки</span>'; }
+}
+
+function phaseBadge(p) {
+  switch (p.phase) {
+    case 'done': return p.connected ? '<span class="pill ok">✓ Готово</span>' : '<span class="pill warn">Настроен</span>';
+    case 'working': return '<span class="pill">Настройка…</span>';
+    case 'error': return '<span class="pill bad">Ошибка</span>';
+    case 'auth': return '<span class="pill warn">Ждёт разрешения</span>';
+    case 'disconnected': return '<span class="pill">Отключён</span>';
+    default: return '<span class="pill">Подключён</span>';
+  }
+}
+
+function renderPhones(phones) {
+  $('empty').style.display = phones.length ? 'none' : '';
+  $('phones').innerHTML = phones.map(p => {
+    const steps = (p.steps || []).map((s, i, a) => `<li class="${(p.phase === 'working' && i === a.length - 1) ? 'cur' : ''}">${esc(s)}</li>`).join('');
+    const canRetry = p.adb_state === 'device' && p.phase !== 'working';
+    return `<div class="phone ${esc(p.phase)}">
+      <div class="row">
+        <div class="grow"><h3>${esc(p.name || p.model || p.serial)}</h3>
+          <div class="meta">${esc(p.name ? (p.model || '') : '')}${p.android ? ' · Android ' + esc(p.android) : ''} · <span class="mono">${esc(p.serial)}</span></div></div>
+        ${phaseBadge(p)}
+      </div>
+      ${steps ? `<ul class="steps">${steps}</ul>` : ''}
+      ${p.message ? `<div class="msg" style="color:${p.phase === 'error' ? 'var(--red)' : (p.phase === 'done' ? '#0f766e' : 'var(--ink)')}">${esc(p.message)}</div>` : ''}
+      ${p.phase === 'working' ? '<div class="bar"><i></i></div>' : ''}
+      ${canRetry ? `<div style="margin-top:12px"><button class="btn-ghost" onclick="retry('${esc(p.serial)}')">${p.phase === 'done' ? 'Настроить заново' : (p.phase === 'error' ? 'Повторить' : 'Настроить')}</button></div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function retry(serial) { await post('/api/provision?serial=' + encodeURIComponent(serial)); refresh(); }
+
+async function refresh() {
+  try {
+    const s = await (await fetch('/api/state')).json();
+    $('ver').textContent = 'версия ' + s.version;
+    $('auto').checked = s.auto;
+    const c = s.config;
+    if (!editing) {
+      if (!c) { showForm(); }
+      else {
+        $('cfgServer').textContent = c.server; $('cfgCode').textContent = c.code;
+        const key = c.server + '|' + c.code;
+        if (key !== lastCfgKey) { lastCfgKey = key; checkCfg(); }
+      }
+    }
+    renderPhones(s.phones || []);
+    const log = $('log'); const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 10;
+    log.textContent = (s.logs || []).join('\n'); if (atBottom) log.scrollTop = log.scrollHeight;
+  } catch (e) {}
+}
+
+function showForm() {
+  editing = true;
+  $('cfgView').style.display = 'none'; $('cfgForm').style.display = '';
+  $('inServer').value = $('cfgServer').textContent === '—' ? '' : $('cfgServer').textContent;
+  $('inCode').value = $('cfgCode').textContent === '—' ? '' : $('cfgCode').textContent;
+}
+
+$('cfgEdit').onclick = showForm;
+$('cfgSave').onclick = async () => {
+  const server = $('inServer').value.trim(), code = $('inCode').value.trim();
+  const r = await post('/api/config', server.startsWith('smsgw://') ? { Link: server } : { Server: server, Code: code });
+  if (!r.ok) { alert(r.reason); return; }
+  editing = false; lastCfgKey = '';
+  $('cfgView').style.display = ''; $('cfgForm').style.display = 'none';
+  refresh();
+};
+$('auto').onchange = (e) => post('/api/auto?on=' + (e.target.checked ? 1 : 0));
+$('provisionAll').onclick = async () => { await post('/api/provision'); refresh(); };
+
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>
