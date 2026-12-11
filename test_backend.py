@@ -165,6 +165,29 @@ def test_suite():
         assert res.status_code == 200
         print("✓ SQLAdmin login interface accessible (200 OK)")
 
+        # 8b. Loyalty templates: {service} substituted, missing service rejected, no "никому" on redeem
+        print("✓ Testing loyalty template categories...")
+        for cat, must in (("loyalty_auth", "код"), ("loyalty_redeem", "кассир")):
+            for i in range(6):
+                r = client.post("/api/v1/sms/send", headers=headers, json={
+                    "phone_number": f"+7928{cat == 'loyalty_auth' and 5 or 6}{i:06d}", "code": "4821",
+                    "template_category": cat, "variables": {"service": "Кофейня «Зерно|{x}»"},
+                    "use_homoglyphs": False, "allow_queue": True})
+                assert r.status_code == 201, r.text
+                msg = r.json()["message"]
+                assert "Кофейня «Зерно|{x}»" in msg and "4821" in msg and "{" not in msg.replace("{x}", ""), msg
+                assert must in msg.lower(), msg
+                if cat == "loyalty_redeem":
+                    assert "никому" not in msg.lower(), msg
+            print(f"    {cat} -> {msg}")
+        r = client.post("/api/v1/sms/send", headers=headers, json={
+            "phone_number": "+79287770000", "code": "1111", "template_category": "loyalty_redeem", "allow_queue": True})
+        assert r.status_code == 422 and "service" in r.text, r.text
+        r = client.get("/api/v1/templates", headers=headers)
+        cats = {t["category"] for t in r.json()}
+        assert {"auth", "action", "recovery", "loyalty_auth", "loyalty_redeem"} <= cats, cats
+        print("✓ Loyalty templates OK (missing 'service' → 422)")
+
         # 9. Zero-touch provisioning: admin creates a QR code, phone enrolls itself
         print("✓ Testing phone provisioning (QR / code / .exe enrollment)...")
         res = client.post("/admin/login", data={"username": "admin", "password": "admin123"}, follow_redirects=False)

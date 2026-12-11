@@ -19,7 +19,7 @@ class SmsSendRequest(BaseModel):
     )
     template_category: Optional[str] = Field(
         "auth",
-        description="Template category for auto-selection: 'auth', 'action', 'recovery'"
+        description="Категория шаблонов: 'auth', 'action', 'recovery', 'loyalty_auth' (вход в карту гостя), 'loyalty_redeem' (списание баллов на кассе). Для loyalty_* обязателен variables.service"
     )
     template_id: Optional[int] = Field(
         None,

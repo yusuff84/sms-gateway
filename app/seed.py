@@ -140,6 +140,45 @@ INITIAL_TEMPLATES = [
         "name": "Восстановление доступа",
         "category": "recovery",
         "template_text": "Код для восстановления доступа: {code}. {Не сообщайте никому|Действует 5 минут}."
+    },
+
+    # --- Категория LOYALTY_AUTH (регистрация и вход в карту гостя; {service} = название заведения) ---
+    {
+        "name": "Лояльность: код с названием",
+        "category": "loyalty_auth",
+        "template_text": "{service}: код {code}. {Никому не сообщайте|Действует 5 минут}."
+    },
+    {
+        "name": "Лояльность: ваш код",
+        "category": "loyalty_auth",
+        "template_text": "{Ваш код|Код подтверждения}: {code}. {service}"
+    },
+    {
+        "name": "Лояльность: код-тире",
+        "category": "loyalty_auth",
+        "template_text": "{code} — {ваш |}код для {service}. {Никому не говорите его|Не передавайте его другим}."
+    },
+    {
+        "name": "Лояльность: карта гостя",
+        "category": "loyalty_auth",
+        "template_text": "{service}. {Код|Проверочный код} для карты гостя: {code}."
+    },
+
+    # --- Категория LOYALTY_REDEEM (списание баллов на кассе; код называют кассиру, без «никому не сообщайте») ---
+    {
+        "name": "Списание баллов: назовите кассиру",
+        "category": "loyalty_redeem",
+        "template_text": "{service}: код для списания баллов {code}. {Назовите его кассиру|Скажите его кассиру}."
+    },
+    {
+        "name": "Списание баллов: оплата баллами",
+        "category": "loyalty_redeem",
+        "template_text": "{service}, {списание баллов|оплата баллами}: код {code}. Назовите его кассиру."
+    },
+    {
+        "name": "Списание баллов: код-тире",
+        "category": "loyalty_redeem",
+        "template_text": "{code} — код для списания баллов. Назовите его кассиру, если вы на кассе. {service}"
     }
 ]
 
@@ -174,20 +213,25 @@ async def seed_initial_data():
                 session.add(initial_device)
                 logger.info(f"Initialized default Device Token: {DEFAULT_DEVICE_TOKEN}")
 
-            # Check Templates
-            res_t = await session.execute(select(SmsTemplate))
-            existing_templates = res_t.scalars().all()
-            if not existing_templates:
-                for item in INITIAL_TEMPLATES:
-                    tmpl = SmsTemplate(
-                        name=item["name"],
-                        category=item["category"],
-                        template_text=item["template_text"],
-                        is_active=True,
-                        usage_count=0
-                    )
-                    session.add(tmpl)
-                logger.info(f"Initialized {len(INITIAL_TEMPLATES)} anti-fraud SMS templates.")
+            # Check Templates: seed every category that has no templates yet.
+            # Existing categories are never touched (admin edits / deletions are preserved),
+            # new categories added in code (e.g. loyalty_*) appear on existing databases too.
+            res_t = await session.execute(select(SmsTemplate.category).distinct())
+            existing_categories = set(res_t.scalars().all())
+            added = 0
+            for item in INITIAL_TEMPLATES:
+                if item["category"] in existing_categories:
+                    continue
+                session.add(SmsTemplate(
+                    name=item["name"],
+                    category=item["category"],
+                    template_text=item["template_text"],
+                    is_active=True,
+                    usage_count=0
+                ))
+                added += 1
+            if added:
+                logger.info(f"Initialized {added} anti-fraud SMS templates for new categories.")
 
             await session.commit()
     except Exception as e:

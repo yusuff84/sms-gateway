@@ -33,6 +33,19 @@ def parse_spintax(text: str) -> str:
     return text
 
 
+_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def missing_template_variables(template_str: str, variables: Dict[str, Any]) -> list:
+    """Variable placeholders ({service}, {code}...) used by a template but not provided (or empty)."""
+    provided = {k.lower() for k, v in variables.items() if v is not None and str(v).strip() != ""}
+    seen = []
+    for name in _PLACEHOLDER_RE.findall(template_str):
+        if name.lower() not in provided and name not in seen:
+            seen.append(name)
+    return seen
+
+
 def apply_homoglyphs(text: str, rate: float = 0.30) -> str:
     """
     Randomly replaces eligible Cyrillic characters with visual Latin homoglyphs (e.g. 'В'->'B', 'а'->'a', 'о'->'o').

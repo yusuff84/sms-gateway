@@ -22,6 +22,7 @@ from app.config import settings
 from app.core.timezone import to_msk
 from app.ws.manager import manager
 from app.core.limiter import limiter
+from app.services.anti_fraud import missing_template_variables
 from app.services.anti_fraud import (
     render_template_string,
     get_random_template_for_category,
@@ -190,6 +191,13 @@ async def send_sms(
             template = await get_random_template_for_category(db, category)
 
         if template:
+            missing = missing_template_variables(template.template_text, variables)
+            if missing:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Шаблон категории '{template.category}' требует переменные: {', '.join(missing)}. "
+                           f"Передайте их в поле variables, например {{\"{missing[0]}\": \"...\"}}."
+                )
             final_message = render_template_string(
                 template.template_text,
                 variables,
