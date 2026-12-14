@@ -90,11 +90,28 @@ class SmsListResponse(BaseModel):
     items: List[SmsStatusResponse]
 
 
+CATEGORY_PATTERN = r"^[A-Za-z0-9_.\-]{1,50}$"
+
+
 class TemplateCreate(BaseModel):
-    name: str = Field(..., max_length=100)
-    category: str = Field("auth", max_length=50)
-    template_text: str = Field(..., description="Template with {code} and Spintax {A|B}")
+    name: str = Field(..., min_length=1, max_length=100, description="Название шаблона (для себя)")
+    category: str = Field(
+        "auth", pattern=CATEGORY_PATTERN,
+        description="Категория для ротации. Можно свою (например 'promo_welcome') или встроенную ('auth', 'loyalty_auth'…) — "
+                    "тогда при отправке с этой категорией вместо общих шаблонов будут использоваться ваши"
+    )
+    template_text: str = Field(
+        ..., min_length=1, max_length=1000,
+        description="Текст: переменные {code}, {service}, {любое_имя} и Spintax {вариант 1|вариант 2}"
+    )
     is_active: bool = True
+
+
+class TemplateUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    category: Optional[str] = Field(None, pattern=CATEGORY_PATTERN)
+    template_text: Optional[str] = Field(None, min_length=1, max_length=1000)
+    is_active: Optional[bool] = None
 
 
 class TemplateOut(BaseModel):
@@ -105,6 +122,19 @@ class TemplateOut(BaseModel):
     is_active: bool
     usage_count: int
     created_at: datetime
+    updated_at: Optional[datetime] = None
+    scope: str = Field("global", description="'global' — общий шаблон шлюза, 'own' — ваш шаблон (виден только вашему API-ключу)")
+    variables: List[str] = Field(default_factory=list, description="Переменные, которые нужно передать при отправке")
 
     class Config:
         from_attributes = True
+
+
+class TemplatePreviewRequest(BaseModel):
+    template_id: Optional[int] = Field(None, description="ID шаблона (общего или вашего)")
+    template_text: Optional[str] = Field(None, max_length=1000, description="Или текст шаблона для проверки до сохранения")
+    code: Optional[str] = Field("4921", max_length=32)
+    variables: Dict[str, Any] = Field(default_factory=dict)
+    count: int = Field(5, ge=1, le=20)
+    use_homoglyphs: bool = False
+    homoglyph_rate: float = Field(0.30, ge=0.0, le=1.0)

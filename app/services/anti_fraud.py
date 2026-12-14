@@ -46,6 +46,38 @@ def missing_template_variables(template_str: str, variables: Dict[str, Any]) -> 
     return seen
 
 
+def template_variables(template_str: str) -> list:
+    """Unique variable names used by a template, in order of appearance."""
+    out = []
+    for name in _PLACEHOLDER_RE.findall(template_str or ""):
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def validate_template_text(text: str) -> Optional[str]:
+    """Returns an error message (Russian) if the template cannot be rendered correctly, else None."""
+    depth = 0
+    for ch in text:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return "Лишняя закрывающая скобка '}'"
+    if depth != 0:
+        return "Не закрыта фигурная скобка '{'"
+    # Innermost {...} without '|' must be a variable name, otherwise it would be sent literally
+    for m in re.finditer(r"\{([^{}]*)\}", text):
+        inner = m.group(1)
+        if "|" in inner:
+            continue
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner):
+            return (f"'{{{inner}}}' — в фигурных скобках должна быть переменная латиницей (например {{service}}) "
+                    f"или варианты через | (например {{Привет|Здравствуйте}})")
+    return None
+
+
 def apply_homoglyphs(text: str, rate: float = 0.30) -> str:
     """
     Randomly replaces eligible Cyrillic characters with visual Latin homoglyphs (e.g. 'В'->'B', 'а'->'a', 'о'->'o').
@@ -107,20 +139,34 @@ def render_template_string(
 
 async def get_random_template_for_category(
     db: AsyncSession,
-    category: str = "auth"
+    category: str = "auth",
+    api_key_id: Optional[int] = None,
 ) -> Optional[SmsTemplate]:
     """
     Selects an active template from the given category.
+    If the client (api_key_id) has its own active templates in this category, only those are used;
+    otherwise the global templates. Other clients' templates are never used.
     Prioritizes templates with lower usage_count to balance rotation across templates.
     """
-    stmt = (
-        select(SmsTemplate)
-        .where(SmsTemplate.category == category, SmsTemplate.is_active == True)
-        .order_by(SmsTemplate.usage_count.asc())
-        .limit(10)
-    )
-    result = await db.execute(stmt)
-    candidates = result.scalars().all()
+    candidates = []
+    if api_key_id is not None:
+        own = await db.execute(
+            select(SmsTemplate)
+            .where(SmsTemplate.category == category, SmsTemplate.is_active == True,
+                   SmsTemplate.api_key_id == api_key_id)
+            .order_by(SmsTemplate.usage_count.asc())
+            .limit(10)
+        )
+        candidates = own.scalars().all()
+    if not candidates:
+        result = await db.execute(
+            select(SmsTemplate)
+            .where(SmsTemplate.category == category, SmsTemplate.is_active == True,
+                   SmsTemplate.api_key_id.is_(None))
+            .order_by(SmsTemplate.usage_count.asc())
+            .limit(10)
+        )
+        candidates = result.scalars().all()
     if not candidates:
         return None
 

@@ -2,7 +2,8 @@ import re
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
-from sqlalchemy import select, func
+import logging
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.api_key import ApiKey
@@ -15,14 +16,16 @@ from app.schemas.sms import (
     SmsStatusResponse,
     SmsListResponse,
     TemplateCreate,
-    TemplateOut
+    TemplateUpdate,
+    TemplateOut,
+    TemplatePreviewRequest,
 )
 from app.auth.security import get_current_api_key
 from app.config import settings
 from app.core.timezone import to_msk
 from app.ws.manager import manager
 from app.core.limiter import limiter
-from app.services.anti_fraud import missing_template_variables
+from app.services.anti_fraud import missing_template_variables, template_variables, validate_template_text
 from app.services.anti_fraud import (
     render_template_string,
     get_random_template_for_category,
@@ -30,6 +33,7 @@ from app.services.anti_fraud import (
 )
 
 router = APIRouter(tags=["SMS"])
+logger = logging.getLogger("sms_gateway.sms")
 
 
 def clean_phone_number(raw_phone: str) -> str:
@@ -94,11 +98,12 @@ async def send_sms(
     """
     cleaned_phone = clean_phone_number(payload.phone_number)
 
-    # 1. Validate payload has either message or code
-    if not payload.message and not payload.code:
+    # 1. Validate payload: text, code, or an explicitly chosen template (own templates may not need a code)
+    explicit_template = payload.template_id is not None or "template_category" in payload.model_fields_set
+    if not payload.message and not payload.code and not explicit_template:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Either 'message' or 'code' must be provided."
+            detail="Either 'message', 'code' or 'template_id' / 'template_category' must be provided."
         )
 
     # 2. Idempotency check: prevent duplicate SMS delivery
@@ -179,16 +184,22 @@ async def send_sms(
         # Automatically select an anti-fraud template from the database
         template: Optional[SmsTemplate] = None
         if payload.template_id:
+            # Global templates or this client's own; other clients' templates are invisible
             stmt = select(SmsTemplate).where(
                 SmsTemplate.id == payload.template_id,
-                SmsTemplate.is_active == True
+                SmsTemplate.is_active == True,
+                or_(SmsTemplate.api_key_id.is_(None), SmsTemplate.api_key_id == api_key.id)
             )
             res = await db.execute(stmt)
             template = res.scalar_one_or_none()
+            if template:
+                template.usage_count = (template.usage_count or 0) + 1
+            else:
+                logger.warning(f"template_id={payload.template_id} not available for key {api_key.id}, using category rotation")
 
         if not template:
             category = payload.template_category or "auth"
-            template = await get_random_template_for_category(db, category)
+            template = await get_random_template_for_category(db, category, api_key_id=api_key.id)
 
         if template:
             missing = missing_template_variables(template.template_text, variables)
@@ -207,6 +218,12 @@ async def send_sms(
             )
         else:
             # Fallback default spintax if no templates seeded
+            if "code" not in variables:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Нет активных шаблонов в категории '{payload.template_category or 'auth'}'. "
+                           f"Передайте 'message' или 'code'."
+                )
             fallback = "{Ваш|Твой|Одноразовый} {код подтверждения|пароль для входа}: {code}. {Никому не сообщайте|Действует 5 мин}."
             final_message = render_template_string(
                 fallback,
@@ -338,18 +355,47 @@ async def list_sms_tasks(
 
 # === Anti-fraud Templates API ===
 
+def _template_out(t: SmsTemplate, api_key: ApiKey) -> TemplateOut:
+    out = TemplateOut.model_validate(t)
+    out.scope = "global" if t.api_key_id is None else "own"
+    out.variables = template_variables(t.template_text)
+    return out
+
+
+async def _own_template(db: AsyncSession, template_id: int, api_key: ApiKey) -> SmsTemplate:
+    t = (await db.execute(select(SmsTemplate).where(SmsTemplate.id == template_id))).scalar_one_or_none()
+    if t is None or (t.api_key_id is not None and t.api_key_id != api_key.id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Шаблон не найден")
+    if t.api_key_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Это общий шаблон шлюза — его можно только использовать. Создайте свой через POST /api/v1/templates")
+    return t
+
+
+def _check_text(text: str) -> None:
+    err = validate_template_text(text)
+    if err:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Ошибка в шаблоне: {err}")
+
+
 @router.get("/templates", response_model=List[TemplateOut], tags=["Anti-Fraud Templates"])
 async def list_templates(
     category: Optional[str] = None,
+    scope: str = Query("all", pattern="^(all|own|global)$", description="all — общие + ваши, own — только ваши, global — только общие"),
     api_key: ApiKey = Depends(get_current_api_key),
     db: AsyncSession = Depends(get_db)
 ):
-    """Список всех доступных антифрод-шаблонов."""
+    """Список шаблонов, доступных вашему API-ключу: общие шаблоны шлюза и ваши собственные."""
     query = select(SmsTemplate).order_by(SmsTemplate.id.asc())
+    if scope == "own":
+        query = query.where(SmsTemplate.api_key_id == api_key.id)
+    elif scope == "global":
+        query = query.where(SmsTemplate.api_key_id.is_(None))
+    else:
+        query = query.where(or_(SmsTemplate.api_key_id.is_(None), SmsTemplate.api_key_id == api_key.id))
     if category:
         query = query.where(SmsTemplate.category == category)
     result = await db.execute(query)
-    return result.scalars().all()
+    return [_template_out(t, api_key) for t in result.scalars().all()]
 
 
 @router.post("/templates", response_model=TemplateOut, status_code=status.HTTP_201_CREATED, tags=["Anti-Fraud Templates"])
@@ -358,17 +404,59 @@ async def create_template(
     api_key: ApiKey = Depends(get_current_api_key),
     db: AsyncSession = Depends(get_db)
 ):
-    """Создать новый антифрод-шаблон со Spintax синтаксисом {A|B|C}."""
+    """
+    Создать свой шаблон. Он виден и используется **только вашим API-ключом**, другие клиенты шлюза его не получат.
+
+    Использование при отправке (`POST /api/v1/sms/send`):
+    - `template_id` — конкретный шаблон;
+    - `template_category` — ротация: если у вас есть свои активные шаблоны в этой категории, берутся только они, иначе общие.
+    """
+    _check_text(payload.template_text)
     template = SmsTemplate(
-        name=payload.name,
+        name=payload.name.strip(),
         category=payload.category,
-        template_text=payload.template_text,
-        is_active=payload.is_active
+        template_text=payload.template_text.strip(),
+        is_active=payload.is_active,
+        api_key_id=api_key.id,
     )
     db.add(template)
     await db.commit()
     await db.refresh(template)
-    return template
+    return _template_out(template, api_key)
+
+
+@router.post("/templates/preview", tags=["Anti-Fraud Templates"])
+async def preview_template(
+    payload: TemplatePreviewRequest,
+    api_key: ApiKey = Depends(get_current_api_key),
+    db: AsyncSession = Depends(get_db)
+):
+    """Показать, как будет выглядеть SMS по шаблону (по ID или по тексту до сохранения). SMS не отправляется."""
+    text = payload.template_text
+    if not text and payload.template_id:
+        t = (await db.execute(select(SmsTemplate).where(
+            SmsTemplate.id == payload.template_id,
+            or_(SmsTemplate.api_key_id.is_(None), SmsTemplate.api_key_id == api_key.id)
+        ))).scalar_one_or_none()
+        if t is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Шаблон не найден")
+        text = t.template_text
+    if not text:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Передайте template_id или template_text")
+    _check_text(text)
+    variables = dict(payload.variables or {})
+    if payload.code:
+        variables["code"] = payload.code
+    return {
+        "template_text": text,
+        "variables": template_variables(text),
+        "missing_variables": missing_template_variables(text, variables),
+        "variations": [
+            render_template_string(text, variables, use_homoglyphs=payload.use_homoglyphs,
+                                   homoglyph_rate=payload.homoglyph_rate)
+            for _ in range(payload.count)
+        ],
+    }
 
 
 @router.get("/templates/preview", tags=["Anti-Fraud Templates"])
@@ -387,7 +475,10 @@ async def preview_template_variations(
     """
     raw_text = spintax
     if not raw_text and template_id:
-        stmt = select(SmsTemplate).where(SmsTemplate.id == template_id)
+        stmt = select(SmsTemplate).where(
+            SmsTemplate.id == template_id,
+            or_(SmsTemplate.api_key_id.is_(None), SmsTemplate.api_key_id == api_key.id)
+        )
         res = await db.execute(stmt)
         tmpl = res.scalar_one_or_none()
         if tmpl:
@@ -413,3 +504,45 @@ async def preview_template_variations(
         "homoglyph_rate": homoglyph_rate,
         "variations": samples
     }
+
+
+@router.get("/templates/{template_id}", response_model=TemplateOut, tags=["Anti-Fraud Templates"])
+async def get_template(template_id: int, api_key: ApiKey = Depends(get_current_api_key), db: AsyncSession = Depends(get_db)):
+    """Получить шаблон (общий или ваш)."""
+    t = (await db.execute(select(SmsTemplate).where(
+        SmsTemplate.id == template_id,
+        or_(SmsTemplate.api_key_id.is_(None), SmsTemplate.api_key_id == api_key.id)
+    ))).scalar_one_or_none()
+    if t is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Шаблон не найден")
+    return _template_out(t, api_key)
+
+
+@router.patch("/templates/{template_id}", response_model=TemplateOut, tags=["Anti-Fraud Templates"])
+async def update_template(
+    template_id: int,
+    payload: TemplateUpdate,
+    api_key: ApiKey = Depends(get_current_api_key),
+    db: AsyncSession = Depends(get_db)
+):
+    """Изменить свой шаблон (текст, название, категорию, включить/выключить). Общие шаблоны менять нельзя."""
+    t = await _own_template(db, template_id, api_key)
+    data = payload.model_dump(exclude_unset=True)
+    if "template_text" in data and data["template_text"] is not None:
+        _check_text(data["template_text"])
+        data["template_text"] = data["template_text"].strip()
+    for k, v in data.items():
+        if v is not None:
+            setattr(t, k, v)
+    t.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(t)
+    return _template_out(t, api_key)
+
+
+@router.delete("/templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["Anti-Fraud Templates"])
+async def delete_template(template_id: int, api_key: ApiKey = Depends(get_current_api_key), db: AsyncSession = Depends(get_db)):
+    """Удалить свой шаблон. Общие шаблоны удалить нельзя."""
+    t = await _own_template(db, template_id, api_key)
+    await db.delete(t)
+    await db.commit()

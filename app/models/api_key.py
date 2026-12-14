@@ -21,6 +21,7 @@ class ApiKey(Base):
     last_used_at = Column(DateTime(timezone=True), nullable=True)
 
     tasks = relationship("SmsTask", back_populates="api_key", cascade="all, delete-orphan")
+    templates = relationship("SmsTemplate", back_populates="api_key", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return f"<ApiKey {self.name} ({self.key[:10]}...)>"

@@ -188,6 +188,94 @@ def test_suite():
         assert {"auth", "action", "recovery", "loyalty_auth", "loyalty_redeem"} <= cats, cats
         print("✓ Loyalty templates OK (missing 'service' → 422)")
 
+        # 8c. Client-owned templates: private to the API key, used by id or by own category
+        print("✓ Testing client-owned templates...")
+        import sqlite3, secrets as _secrets
+        from app.config import settings as _settings
+        other_key = f"sms_ak_{_secrets.token_hex(16)}"
+        _db = sqlite3.connect(_settings.DATABASE_URL.split("///", 1)[1])
+        _db.execute("INSERT INTO api_keys (key, name, is_active, created_at) VALUES (?, 'Other', 1, '2026-01-01 00:00:00')", (other_key,))
+        _db.commit(); _db.close()
+        other = {"X-API-Key": other_key}
+        global_ids = {t["id"] for t in client.get("/api/v1/templates", headers=headers).json()}
+
+        bad = client.post("/api/v1/templates", headers=headers, json={"name": "bad", "category": "promo", "template_text": "Привет {имя}"})
+        assert bad.status_code == 422, bad.text
+        bad = client.post("/api/v1/templates", headers=headers, json={"name": "bad", "category": "promo", "template_text": "Код {code"})
+        assert bad.status_code == 422, bad.text
+
+        r = client.post("/api/v1/templates", headers=headers, json={
+            "name": "Welcome", "category": "promo_welcome",
+            "template_text": "{Привет|Здравствуйте}, {name}! {service} дарит {bonus} баллов."})
+        assert r.status_code == 201, r.text
+        own = r.json()
+        assert own["scope"] == "own" and own["variables"] == ["name", "service", "bonus"], own
+        # Own auth template overrides global auth rotation for this client only
+        r = client.post("/api/v1/templates", headers=headers, json={
+            "name": "My auth", "category": "auth", "template_text": "MYAPP: {code}"})
+        own_auth = r.json()
+
+        listed = client.get("/api/v1/templates?scope=own", headers=headers).json()
+        assert {t["id"] for t in listed} == {own["id"], own_auth["id"]}, listed
+        all_t = client.get("/api/v1/templates", headers=headers).json()
+        assert all(t["scope"] == "global" for t in all_t if t["id"] in global_ids)
+
+        # Send by id without code (template has no {code})
+        r = client.post("/api/v1/sms/send", headers=headers, json={
+            "phone_number": "+79281110001", "template_id": own["id"], "use_homoglyphs": False, "allow_queue": True,
+            "variables": {"name": "Анна", "service": "Зерно", "bonus": 100}})
+        assert r.status_code == 201, r.text
+        assert "Анна" in r.json()["message"] and "100 баллов" in r.json()["message"], r.json()
+        # Send by own category
+        r = client.post("/api/v1/sms/send", headers=headers, json={
+            "phone_number": "+79281110002", "template_category": "promo_welcome", "use_homoglyphs": False,
+            "allow_queue": True, "variables": {"name": "Иван", "service": "Зерно", "bonus": 5}})
+        assert r.status_code == 201 and "Иван" in r.json()["message"], r.text
+        # Missing variable → 422
+        r = client.post("/api/v1/sms/send", headers=headers, json={
+            "phone_number": "+79281110003", "template_id": own["id"], "allow_queue": True, "variables": {"name": "X"}})
+        assert r.status_code == 422 and "service" in r.text, r.text
+        # Own auth replaces global auth rotation for this client
+        r = client.post("/api/v1/sms/send", headers=headers, json={
+            "phone_number": "+79281110004", "code": "7777", "use_homoglyphs": False, "allow_queue": True})
+        assert r.status_code == 201 and r.json()["message"].startswith("MYAPP: 7777"), r.text
+
+        # Other client: can't see, read, edit, delete or use it; its auth rotation is still global
+        assert own["id"] not in {t["id"] for t in client.get("/api/v1/templates", headers=other).json()}
+        assert client.get(f"/api/v1/templates/{own['id']}", headers=other).status_code == 404
+        assert client.patch(f"/api/v1/templates/{own['id']}", headers=other, json={"name": "x"}).status_code == 404
+        assert client.delete(f"/api/v1/templates/{own['id']}", headers=other).status_code == 404
+        assert client.post("/api/v1/templates/preview", headers=other, json={"template_id": own["id"]}).status_code == 404
+        r = client.post("/api/v1/sms/send", headers=other, json={
+            "phone_number": "+79281110005", "code": "8888", "use_homoglyphs": False, "allow_queue": True})
+        assert r.status_code == 201 and "MYAPP" not in r.json()["message"], r.text
+        r = client.post("/api/v1/sms/send", headers=other, json={
+            "phone_number": "+79281110006", "template_id": own["id"], "code": "9999", "use_homoglyphs": False,
+            "allow_queue": True, "variables": {"name": "Z", "service": "Z", "bonus": 1}})
+        assert r.status_code == 201 and "Z!" not in r.json()["message"] and "9999" in r.json()["message"], r.text
+        # Other client's category without its own templates and without code → 422 (not a literal {code})
+        r = client.post("/api/v1/sms/send", headers=other, json={
+            "phone_number": "+79281110007", "template_category": "promo_welcome", "allow_queue": True})
+        assert r.status_code == 422, r.text
+
+        # Global templates are read-only
+        gid = next(iter(global_ids))
+        assert client.patch(f"/api/v1/templates/{gid}", headers=headers, json={"name": "x"}).status_code == 403
+        assert client.delete(f"/api/v1/templates/{gid}", headers=headers).status_code == 403
+
+        # Preview, PATCH, DELETE own
+        pv = client.post("/api/v1/templates/preview", headers=headers, json={
+            "template_text": "{A|B} {service}", "variables": {}, "count": 3}).json()
+        assert pv["missing_variables"] == ["service"] and len(pv["variations"]) == 3, pv
+        r = client.patch(f"/api/v1/templates/{own['id']}", headers=headers, json={"is_active": False})
+        assert r.status_code == 200 and r.json()["is_active"] is False and r.json()["updated_at"]
+        assert client.delete(f"/api/v1/templates/{own_auth['id']}", headers=headers).status_code == 204
+        assert client.get(f"/api/v1/templates/{own_auth['id']}", headers=headers).status_code == 404
+        r = client.post("/api/v1/sms/send", headers=headers, json={
+            "phone_number": "+79281110008", "code": "1212", "use_homoglyphs": False, "allow_queue": True})
+        assert r.status_code == 201 and "MYAPP" not in r.json()["message"], r.text
+        print("✓ Client templates are private, usable by id/category, editable only by owner")
+
         # 9. Zero-touch provisioning: admin creates a QR code, phone enrolls itself
         print("✓ Testing phone provisioning (QR / code / .exe enrollment)...")
         res = client.post("/admin/login", data={"username": "admin", "password": "admin123"}, follow_redirects=False)

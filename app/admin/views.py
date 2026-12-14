@@ -177,6 +177,7 @@ class SmsTemplateAdmin(BaseAdminModelView, model=SmsTemplate):
         SmsTemplate.id,
         SmsTemplate.name,
         SmsTemplate.category,
+        SmsTemplate.api_key,
         SmsTemplate.template_text,
         SmsTemplate.usage_count,
         SmsTemplate.is_active,
@@ -184,7 +185,14 @@ class SmsTemplateAdmin(BaseAdminModelView, model=SmsTemplate):
     ]
     column_searchable_list = [SmsTemplate.name, SmsTemplate.template_text, SmsTemplate.category]
     column_sortable_list = [SmsTemplate.id, SmsTemplate.usage_count, SmsTemplate.created_at]
-    form_columns = [SmsTemplate.name, SmsTemplate.category, SmsTemplate.template_text, SmsTemplate.is_active]
+    form_columns = [SmsTemplate.name, SmsTemplate.category, SmsTemplate.template_text, SmsTemplate.api_key, SmsTemplate.is_active]
+    column_labels = {SmsTemplate.api_key: "Владелец (пусто = общий)"}
+    column_formatters = {
+        SmsTemplate.api_key: lambda m, a: Markup(
+            f'<span class="badge px-3 py-1" style="background:#f0fdfa;color:#0f766e;border:1px solid #99f6e4;border-radius:9999px;">'
+            f'<i class="fa-solid fa-key me-1"></i>{escape(m.api_key.name)}</span>'
+        ) if m.api_key else Markup('<span class="text-muted small">общий</span>'),
+    }
 
 
 class BlacklistedPhoneAdmin(BaseAdminModelView, model=BlacklistedPhone):
