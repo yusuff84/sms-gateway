@@ -26,7 +26,7 @@ class ConnectionManager:
         old_ws = self.active_connections.get(device_id)
         if old_ws and old_ws is not websocket:
             try:
-                await old_ws.close(code=1000, reason="Replaced by new connection")
+                await old_ws.close(code=4000, reason="Replaced by new connection")
             except Exception:
                 pass
 
